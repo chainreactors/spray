@@ -40,6 +40,7 @@ type RunnerStats struct {
 	Requests     int64
 	Results      int64
 	Errors       int64
+	InitFailures int64
 	ErrorSamples []string
 }
 
@@ -105,6 +106,13 @@ func (r *Runner) recordError(target, msg string) {
 	r.recordErrorLocked(target, msg)
 }
 
+func (r *Runner) recordInitFailure(target, msg string) {
+	r.statsMu.Lock()
+	defer r.statsMu.Unlock()
+	r.stats.InitFailures++
+	r.recordErrorLocked(target, msg)
+}
+
 func (r *Runner) recordErrorLocked(target, msg string) {
 	if msg == "" || len(r.stats.ErrorSamples) >= maxErrorSamples {
 		return
@@ -151,7 +159,10 @@ func (r *Runner) recordStat(stat *pkg.Statistor) {
 	r.stats.Requests += int64(stat.ReqTotal)
 	r.stats.Results += int64(stat.FoundNumber)
 	r.stats.Errors += int64(stat.FailedNumber)
-	r.recordErrorLocked(stat.BaseUrl, stat.Error)
+	if stat.Error != "" {
+		r.stats.InitFailures++
+		r.recordErrorLocked(stat.BaseUrl, stat.Error)
+	}
 }
 
 func (r *Runner) PrepareConfig() *pool.Config {
@@ -290,7 +301,7 @@ func (r *Runner) RunWithBrute(ctx context.Context) {
 		brutePool, err := pool.NewBrutePool(ctx, config)
 		if err != nil {
 			logs.Log.Error(err.Error())
-			r.recordError(t.baseUrl, err.Error())
+			r.recordInitFailure(t.baseUrl, err.Error())
 			r.Done()
 			return
 		}
@@ -300,7 +311,7 @@ func (r *Runner) RunWithBrute(ctx context.Context) {
 			brutePool.Worder, err = t.origin.InitWorder(r.Fns)
 			if err != nil {
 				logs.Log.Error(err.Error())
-				r.recordError(t.baseUrl, err.Error())
+				r.recordInitFailure(t.baseUrl, err.Error())
 				r.Done()
 				return
 			}
@@ -386,8 +397,7 @@ func (r *Runner) RunWithCheck(ctx context.Context) {
 		checkPool, err := pool.NewCheckPool(ctx, config)
 		if err != nil {
 			logs.Log.Error(err.Error())
-			r.recordError("", err.Error())
-			checkPool.Cancel()
+			r.recordInitFailure("", err.Error())
 			r.poolwg.Done()
 			return
 		}

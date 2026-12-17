@@ -85,19 +85,22 @@ func TestRunWithArgsOnFinishReportsZeroHits(t *testing.T) {
 	if got := atomic.LoadInt64(&hits); stats.Requests != got || got == 0 {
 		t.Fatalf("Requests = %d, server saw %d", stats.Requests, got)
 	}
-	if stats.Errors != 0 || len(stats.ErrorSamples) != 0 {
-		t.Fatalf("Errors = %d, ErrorSamples = %q, want none", stats.Errors, stats.ErrorSamples)
+	if stats.Errors != 0 || stats.InitFailures != 0 || len(stats.ErrorSamples) != 0 {
+		t.Fatalf("Errors = %d, InitFailures = %d, ErrorSamples = %q, want none", stats.Errors, stats.InitFailures, stats.ErrorSamples)
 	}
 }
 
 func TestRunWithArgsOnFinishReportsConnectionErrors(t *testing.T) {
-	cases := map[string][]string{
-		"brute": {"-d", writeTempFile(t, "a\nb\n")},
-		"check": nil,
+	cases := map[string]struct {
+		extra        []string
+		initFailures int64
+	}{
+		"brute": {extra: []string{"-d", writeTempFile(t, "a\nb\n")}, initFailures: 1},
+		"check": {},
 	}
-	for name, extra := range cases {
+	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			args := append([]string{"-u", closedLocalURL(t), "--no-bar", "-q", "--no-stat", "-T", "2"}, extra...)
+			args := append([]string{"-u", closedLocalURL(t), "--no-bar", "-q", "--no-stat", "-T", "2"}, tc.extra...)
 			record, err := runSprayWithFinish(t, args, nil)
 			if err != nil {
 				t.Fatalf("RunWithArgs: %v", err)
@@ -106,6 +109,9 @@ func TestRunWithArgsOnFinishReportsConnectionErrors(t *testing.T) {
 			stats := record.stats
 			if stats.Requests == 0 || stats.Errors != stats.Requests {
 				t.Fatalf("Requests = %d, Errors = %d, want equal and non-zero", stats.Requests, stats.Errors)
+			}
+			if stats.InitFailures != tc.initFailures {
+				t.Fatalf("InitFailures = %d, want %d", stats.InitFailures, tc.initFailures)
 			}
 			if len(stats.ErrorSamples) == 0 || len(stats.ErrorSamples) > maxErrorSamples {
 				t.Fatalf("ErrorSamples = %q, want 1..%d samples", stats.ErrorSamples, maxErrorSamples)
