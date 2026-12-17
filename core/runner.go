@@ -3,9 +3,11 @@ package core
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/chainreactors/files"
 	"github.com/chainreactors/logs"
@@ -27,12 +29,18 @@ var (
 	MAX = 2147483647
 )
 
+const (
+	maxErrorSamples      = 3
+	maxErrorSampleLength = 160
+)
+
 type RunnerStats struct {
-	Targets  int64
-	Tasks    int64
-	Requests int64
-	Results  int64
-	Errors   int64
+	Targets      int64
+	Tasks        int64
+	Requests     int64
+	Results      int64
+	Errors       int64
+	ErrorSamples []string
 }
 
 type Runner struct {
@@ -76,13 +84,54 @@ type Runner struct {
 	ResultCallback func(*parsers.SprayResult)
 	statsMu        sync.Mutex
 	stats          RunnerStats
+	errorSeen      map[string]struct{}
 	outputMu       sync.Mutex
 }
 
 func (r *Runner) Stats() RunnerStats {
 	r.statsMu.Lock()
 	defer r.statsMu.Unlock()
-	return r.stats
+	stats := r.stats
+	stats.ErrorSamples = slices.Clone(r.stats.ErrorSamples)
+	return stats
+}
+
+func (r *Runner) recordError(target, msg string) {
+	if msg == "" {
+		return
+	}
+	r.statsMu.Lock()
+	defer r.statsMu.Unlock()
+	r.recordErrorLocked(target, msg)
+}
+
+func (r *Runner) recordErrorLocked(target, msg string) {
+	if msg == "" || len(r.stats.ErrorSamples) >= maxErrorSamples {
+		return
+	}
+	if _, ok := r.errorSeen[msg]; ok {
+		return
+	}
+	if r.errorSeen == nil {
+		r.errorSeen = make(map[string]struct{})
+	}
+	r.errorSeen[msg] = struct{}{}
+	sample := msg
+	if target != "" && !strings.Contains(msg, target) {
+		sample = target + ": " + msg
+	}
+	r.stats.ErrorSamples = append(r.stats.ErrorSamples, truncateErrorSample(sample))
+}
+
+func truncateErrorSample(s string) string {
+	if len(s) <= maxErrorSampleLength {
+		return s
+	}
+	cut := maxErrorSampleLength
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "..."
 }
 
 func (r *Runner) recordStat(stat *pkg.Statistor) {
@@ -102,6 +151,7 @@ func (r *Runner) recordStat(stat *pkg.Statistor) {
 	r.stats.Requests += int64(stat.ReqTotal)
 	r.stats.Results += int64(stat.FoundNumber)
 	r.stats.Errors += int64(stat.FailedNumber)
+	r.recordErrorLocked(stat.BaseUrl, stat.Error)
 }
 
 func (r *Runner) PrepareConfig() *pool.Config {
@@ -240,6 +290,7 @@ func (r *Runner) RunWithBrute(ctx context.Context) {
 		brutePool, err := pool.NewBrutePool(ctx, config)
 		if err != nil {
 			logs.Log.Error(err.Error())
+			r.recordError(t.baseUrl, err.Error())
 			r.Done()
 			return
 		}
@@ -249,6 +300,7 @@ func (r *Runner) RunWithBrute(ctx context.Context) {
 			brutePool.Worder, err = t.origin.InitWorder(r.Fns)
 			if err != nil {
 				logs.Log.Error(err.Error())
+				r.recordError(t.baseUrl, err.Error())
 				r.Done()
 				return
 			}
@@ -334,6 +386,7 @@ func (r *Runner) RunWithCheck(ctx context.Context) {
 		checkPool, err := pool.NewCheckPool(ctx, config)
 		if err != nil {
 			logs.Log.Error(err.Error())
+			r.recordError("", err.Error())
 			checkPool.Cancel()
 			r.poolwg.Done()
 			return
@@ -548,6 +601,7 @@ func (r *Runner) OutputHandler() {
 						r.AddRecursive(bl)
 					}
 				} else {
+					r.recordError(bl.UrlString, bl.ErrString)
 					if r.Color {
 						logs.Log.Debug(bl.ColorString())
 					} else {
