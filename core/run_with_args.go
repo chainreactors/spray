@@ -23,6 +23,7 @@ type RunOptions struct {
 	BeforePrepare func(*Option) error
 	AfterPrepare  func(*Option) error
 	OnResult      func(*parsers.SprayResult)
+	OnFinish      func(RunnerStats, error)
 }
 
 func Help() string {
@@ -34,9 +35,19 @@ func Help() string {
 	return buf.String()
 }
 
-func RunWithArgs(ctx context.Context, args []string, opts RunOptions) error {
+func RunWithArgs(ctx context.Context, args []string, opts RunOptions) (err error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	var runner *Runner
+	if opts.OnFinish != nil {
+		defer func() {
+			var stats RunnerStats
+			if runner != nil {
+				stats = runner.Stats()
+			}
+			opts.OnFinish(stats, err)
+		}()
 	}
 	var option Option
 	output := opts.Output
@@ -154,7 +165,7 @@ func RunWithArgs(ctx context.Context, args []string, opts RunOptions) error {
 		}
 	}
 
-	runner, err := option.NewRunner()
+	runner, err = option.NewRunner()
 	if err != nil {
 		return err
 	}
